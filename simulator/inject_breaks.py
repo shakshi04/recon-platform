@@ -3,9 +3,7 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 
-# Import the functions we already created in build_sources.py.
-# This lets us reuse the original transaction data and build
-# the three clean financial source systems.
+# Reuse the functions from build_sources.py.
 from build_sources import (
     load_inputs,
     build_gateway,
@@ -18,17 +16,13 @@ from build_sources import (
 # 1. PROJECT SETTINGS
 # ============================================================
 
-# Folder where our input and output files are stored.
 RAW = Path("data/raw")
 
 # Random number generator.
-# Seed 7 makes our random selections repeatable when we run
-# this script again with the same input data.
+# Using the same seed makes our selections reproducible.
 rng = np.random.default_rng(7)
 
-# Number of transactions to affect for EACH error type.
-# We have 6 error types, so we intend to label 6 * 120 = 720
-# different transactions as broken.
+# Number of transactions affected by each error type.
 N_EACH = 120
 
 
@@ -36,22 +30,11 @@ N_EACH = 120
 # 2. LOAD ORIGINAL DATA AND BUILD CLEAN SOURCE SYSTEMS
 # ============================================================
 
-# Read the original transaction data and merchant information.
-# truth contains 20,000 original transactions.
-# merchants contains 50 merchants and their fee rates.
 truth, merchants = load_inputs()
 
-# Create clean Gateway records.
-# Gateway includes both APPROVED and DECLINED transactions.
+# Rebuild all three source systems from clean original data.
 gateway = build_gateway(truth)
-
-# Create clean Ledger records.
-# Ledger includes only APPROVED transactions.
 ledger = build_ledger(truth)
-
-# Create clean Settlement records.
-# Settlement includes only APPROVED transactions and calculates
-# processing fees and net settlement amounts.
 settlement = build_settlement(truth, merchants)
 
 
@@ -59,51 +42,51 @@ settlement = build_settlement(truth, merchants)
 # 3. SELECT TRANSACTIONS FOR EACH ERROR TYPE
 # ============================================================
 
-# We want different approved transactions for the first five
-# error types. This prevents one transaction from receiving
-# multiple artificial errors.
-
-# Select only transaction IDs whose original status is APPROVED.
+# Select only originally approved transactions.
 approved_ids = truth.loc[
     truth["status"] == "APPROVED",
     "txn_id"
 ].to_numpy()
 
-# Randomly shuffle the approved transaction IDs.
-# This changes their order without changing the IDs themselves.
+# Shuffle the approved transaction IDs.
 shuffled = rng.permutation(approved_ids)
 
-# Take five separate groups of 120 transaction IDs.
-# Each group will be used for a different error type.
+# Select five separate groups of 120 transactions.
+# Each group receives a different reconciliation problem.
 
-# Group 1: transactions that will be missing from Settlement.
-ids_missing_settlement = shuffled[0 * N_EACH:1 * N_EACH]
+# Group 1: Missing from Settlement.
+ids_missing_settlement = shuffled[
+    0 * N_EACH:1 * N_EACH
+]
 
-# Group 2: transactions that will be missing from Ledger.
-ids_missing_ledger = shuffled[1 * N_EACH:2 * N_EACH]
+# Group 2: Missing from Ledger.
+ids_missing_ledger = shuffled[
+    1 * N_EACH:2 * N_EACH
+]
 
-# Group 3: transactions that will be posted twice in Ledger.
-ids_duplicate = shuffled[2 * N_EACH:3 * N_EACH]
+# Group 3: Duplicate Ledger postings.
+ids_duplicate = shuffled[
+    2 * N_EACH:3 * N_EACH
+]
 
-# Group 4: transactions whose Ledger amounts will be changed.
-ids_amount = shuffled[3 * N_EACH:4 * N_EACH]
+# Group 4: Incorrect Ledger amounts.
+ids_amount = shuffled[
+    3 * N_EACH:4 * N_EACH
+]
 
-# Group 5: transactions whose Settlement dates will be delayed.
-ids_timing = shuffled[4 * N_EACH:5 * N_EACH]
+# Group 5: Delayed Settlement dates.
+ids_timing = shuffled[
+    4 * N_EACH:5 * N_EACH
+]
 
 
-# STATUS_MISMATCH is different.
-# We need transactions that were originally DECLINED,
-# because the error we want to simulate is a declined payment
-# incorrectly appearing in the Ledger.
-
+# STATUS_MISMATCH uses originally declined transactions.
 declined_ids = truth.loc[
     truth["status"] == "DECLINED",
     "txn_id"
 ].to_numpy()
 
-# Randomly select 120 declined transactions.
-# replace=False means the same transaction cannot be selected twice.
+# Select 120 different declined transactions.
 ids_status = rng.choice(
     declined_ids,
     size=N_EACH,
@@ -116,21 +99,12 @@ ids_status = rng.choice(
 # ============================================================
 
 # Business situation:
-# A transaction exists in Gateway and Ledger,
-# but the corresponding record is missing from Settlement.
-
-# Find Settlement rows whose gateway_ref matches one of the
-# selected transaction IDs.
-#
-# isin() checks whether each value is present in our selected IDs.
-#
-# ~ means NOT.
-# Therefore, ~isin() keeps rows whose IDs are NOT in our selected
-# group, effectively removing the selected transactions.
+# Transaction exists in Gateway and Ledger,
+# but is missing from Settlement.
 
 settlement = settlement[
     ~settlement["gateway_ref"].isin(ids_missing_settlement)
-]
+].copy()
 
 
 # ============================================================
@@ -138,16 +112,12 @@ settlement = settlement[
 # ============================================================
 
 # Business situation:
-# A transaction exists in Gateway and Settlement,
-# but its financial posting is missing from Ledger.
-
-# Find Ledger rows whose external_ref matches the selected IDs.
-# The ~ operator keeps all rows that do NOT match those IDs.
-# The selected 120 Ledger records are therefore removed.
+# Transaction exists in Gateway and Settlement,
+# but its Ledger posting is missing.
 
 ledger = ledger[
     ~ledger["external_ref"].isin(ids_missing_ledger)
-]
+].copy()
 
 
 # ============================================================
@@ -155,25 +125,15 @@ ledger = ledger[
 # ============================================================
 
 # Business situation:
-# The same financial transaction gets posted twice in Ledger.
-#
-# This can happen due to processing or retry problems.
+# The same transaction is posted twice in Ledger.
 
-# Find the Ledger records belonging to the selected transactions.
-#
-# .copy() creates an independent copy of those rows.
-# This allows us to change their ledger references without
-# modifying the original selected rows.
-
+# Find the selected Ledger records.
 dup = ledger[
     ledger["external_ref"].isin(ids_duplicate)
 ].copy()
 
-# Give the copied records new, unique internal Ledger references.
-# Example: L9000001, L9000002, L9000003.
-#
-# The external_ref remains unchanged.
-# This is important because both Ledger rows should point
+# Give the duplicate records new internal Ledger references.
+# Keep external_ref unchanged so both records point
 # to the same original transaction.
 
 dup["ledger_ref"] = [
@@ -181,10 +141,7 @@ dup["ledger_ref"] = [
     for i in range(1, len(dup) + 1)
 ]
 
-# Add the copied records back to the Ledger.
-# Now each selected transaction has two Ledger postings.
-#
-# ignore_index=True creates a fresh row index after combining.
+# Add the duplicate records back into Ledger.
 ledger = pd.concat(
     [ledger, dup],
     ignore_index=True
@@ -196,36 +153,18 @@ ledger = pd.concat(
 # ============================================================
 
 # Business situation:
-# The amount recorded in Ledger is different from the amount
-# recorded in Gateway.
+# Ledger amount differs from the original transaction amount.
 
-# Create a Boolean mask.
-# True means the Ledger row belongs to one of our selected
-# amount-mismatch transactions.
-# False means it does not.
-
+# Identify the selected Ledger rows.
 mask = ledger["external_ref"].isin(ids_amount)
 
-# Randomly choose a multiplier for each selected Ledger row.
-#
-# 0.90 means reduce the amount by 10%.
-# 0.95 means reduce the amount by 5%.
-# 1.05 means increase the amount by 5%.
-# 1.10 means increase the amount by 10%.
-#
-# mask.sum() counts how many rows were selected.
-
+# Randomly select amount adjustment factors.
 factor = rng.choice(
     [0.90, 0.95, 1.05, 1.10],
     size=mask.sum()
 )
 
-# Change only the selected Ledger amounts.
-# Multiply each original amount by its selected factor.
-# round(2) keeps the result to two decimal places.
-#
-# All other Ledger records remain unchanged.
-
+# Modify only the selected Ledger amounts.
 ledger.loc[mask, "posted_amount"] = (
     ledger.loc[mask, "posted_amount"] * factor
 ).round(2)
@@ -236,45 +175,25 @@ ledger.loc[mask, "posted_amount"] = (
 # ============================================================
 
 # Business situation:
-# Settlement should normally happen on T+1:
-# one day after the original transaction date.
-#
-# We deliberately delay selected settlements by 3 to 6 days
-# instead of settling them on the expected date.
+# Settlement happens later than the expected T+1 date.
 
 # Identify the selected Settlement records.
 mask = settlement["gateway_ref"].isin(ids_timing)
 
-# Extract the selected settlement dates.
-#
-# astype(str) converts the date values into strings.
-# format="%Y%m%d" tells Pandas how to interpret those strings.
-# pd.to_datetime() converts them into actual date values.
-
+# Convert settlement dates from strings into dates.
 base = pd.to_datetime(
     settlement.loc[mask, "settled_on"].astype(str),
     format="%Y%m%d"
 )
 
-# Generate random delays of 3, 4, 5, or 6 days.
-#
-# Important: rng.integers(3, 7) includes 3 but excludes 7.
-# Therefore, possible results are 3, 4, 5, and 6.
-
+# Generate delays of 3, 4, 5, or 6 days.
 days = rng.integers(
     3,
     7,
     size=mask.sum()
 )
 
-# Add the randomly generated delays to the original
-# settlement dates.
-#
-# pd.to_timedelta() converts the day numbers into durations.
-# dt.strftime() converts the updated dates back into YYYYMMDD.
-#
-# Only the selected Settlement records are changed.
-
+# Apply the delays and convert back to YYYYMMDD.
 settlement.loc[mask, "settled_on"] = (
     base + pd.to_timedelta(days, unit="D")
 ).dt.strftime("%Y%m%d")
@@ -285,48 +204,44 @@ settlement.loc[mask, "settled_on"] = (
 # ============================================================
 
 # Business situation:
-# A payment was DECLINED in Gateway but incorrectly appears
-# as a financial posting in Ledger.
-#
-# We create fake Ledger records for selected declined payments.
-# These records are sometimes called "ghost" postings.
+# A declined Gateway transaction incorrectly appears
+# as a posting in the Core Ledger.
 
-# Find the original truth records for the selected declined IDs.
+# Retrieve the original truth records for selected
+# declined transactions.
 d = truth[
     truth["txn_id"].isin(ids_status)
 ]
 
-# Create a new DataFrame containing fake Ledger records.
+# Create artificial Ledger records.
 ghost = pd.DataFrame({
 
     # Generate new internal Ledger references.
-    # Example: L8000001, L8000002, L8000003.
     "ledger_ref": [
         f"L8{i:06d}"
         for i in range(1, len(d) + 1)
     ],
 
-    # Keep the original transaction ID.
-    # This allows us to connect the fake Ledger record
-    # to the declined Gateway transaction.
+    # Preserve the original transaction ID.
     "external_ref": d["txn_id"].to_numpy(),
 
-    # Copy the original account ID.
+    # Preserve the original account ID.
     "acct": d["account_id"].to_numpy(),
+
+    # IMPORTANT:
+    # Preserve the customer relationship.
+    "customer_id": d["customer_id"].to_numpy(),
 
     # Copy the original transaction amount.
     "posted_amount": d["amount"].to_numpy(),
 
-    # Convert the original transaction timestamp into
-    # the Ledger's posting-date format: DD/MM/YYYY.
+    # Convert the original timestamp into Ledger date format.
     "posting_date": d["txn_ts"].dt.strftime(
         "%d/%m/%Y"
     ).to_numpy(),
 })
 
-# Add the fake Ledger records to the existing Ledger.
-#
-# Now declined payments incorrectly appear in Ledger.
+# Add the artificial Ledger records.
 ledger = pd.concat(
     [ledger, ghost],
     ignore_index=True
@@ -337,48 +252,42 @@ ledger = pd.concat(
 # 10. CREATE THE ERROR LABEL FILE
 # ============================================================
 
-# We create a separate table that tells us which transaction
-# received which artificial error.
-#
-# Think of this as an ANSWER KEY.
-#
-# Later, we can use these labels to train and evaluate
-# a machine-learning model that predicts the break type.
+# This file acts as our answer key.
+# It records which transaction received which artificial error.
 
 labels = pd.concat([
 
-    # Label the 120 transactions missing from Settlement.
+    # 120 transactions missing from Settlement.
     pd.DataFrame({
         "txn_id": ids_missing_settlement,
         "break_type": "MISSING_IN_SETTLEMENT"
     }),
 
-    # Label the 120 transactions missing from Ledger.
+    # 120 transactions missing from Ledger.
     pd.DataFrame({
         "txn_id": ids_missing_ledger,
         "break_type": "MISSING_IN_LEDGER"
     }),
 
-    # Label the 120 transactions with duplicate Ledger postings.
+    # 120 transactions with duplicate Ledger postings.
     pd.DataFrame({
         "txn_id": ids_duplicate,
         "break_type": "DUPLICATE_POSTING"
     }),
 
-    # Label the 120 transactions with different amounts.
+    # 120 transactions with incorrect amounts.
     pd.DataFrame({
         "txn_id": ids_amount,
         "break_type": "AMOUNT_MISMATCH"
     }),
 
-    # Label the 120 transactions with delayed Settlement.
+    # 120 transactions with delayed Settlement.
     pd.DataFrame({
         "txn_id": ids_timing,
         "break_type": "TIMING_BREAK"
     }),
 
-    # Label the 120 declined transactions incorrectly posted
-    # in the Ledger.
+    # 120 declined transactions incorrectly posted in Ledger.
     pd.DataFrame({
         "txn_id": ids_status,
         "break_type": "STATUS_MISMATCH"
@@ -388,33 +297,76 @@ labels = pd.concat([
 
 
 # ============================================================
-# 11. SAVE THE MODIFIED SOURCE FILES AND LABELS
+# 11. VALIDATE THE MODIFIED DATA
+# ============================================================
+
+print("\n========== CUSTOMER ID VALIDATION ==========")
+
+print(
+    "Gateway customer IDs complete:",
+    gateway["customer_id"].notna().all()
+)
+
+print(
+    "Ledger customer IDs complete:",
+    ledger["customer_id"].notna().all()
+)
+
+print(
+    "Settlement customer IDs complete:",
+    settlement["customer_id"].notna().all()
+)
+
+# Confirm that all six groups contain 120 transactions.
+print("\n========== BREAK LABEL VALIDATION ==========")
+
+print("Total labels:", len(labels))
+print("Unique labelled transactions:", labels["txn_id"].nunique())
+
+print("\nBreak types:")
+print(labels["break_type"].value_counts())
+
+# Stop before saving if something is wrong.
+if (
+    gateway["customer_id"].isna().any()
+    or ledger["customer_id"].isna().any()
+    or settlement["customer_id"].isna().any()
+):
+    raise ValueError(
+        "Customer IDs are missing from one or more source systems."
+    )
+
+if len(labels) != 6 * N_EACH:
+    raise ValueError("Unexpected number of break labels.")
+
+if labels["txn_id"].duplicated().any():
+    raise ValueError("A transaction has received multiple break labels.")
+
+
+# ============================================================
+# 12. SAVE THE MODIFIED SOURCE FILES AND LABELS
 # ============================================================
 
 # Save Gateway as JSON Lines.
-# Each line is one JSON transaction record.
-# orient="records" stores each row as an object.
-# lines=True puts each record on a separate line.
 gateway.to_json(
     RAW / "gateway.jsonl",
     orient="records",
     lines=True
 )
 
-# Save the modified Ledger as CSV.
-# index=False prevents Pandas from adding an extra index column.
+# Save modified Ledger.
 ledger.to_csv(
     RAW / "ledger.csv",
     index=False
 )
 
-# Save the modified Settlement as CSV.
+# Save modified Settlement.
 settlement.to_csv(
     RAW / "settlement.csv",
     index=False
 )
 
-# Save the answer key for the six error types.
+# Save the answer key.
 labels.to_csv(
     RAW / "break_labels.csv",
     index=False
@@ -422,50 +374,57 @@ labels.to_csv(
 
 
 # ============================================================
-# 12. PRINT SUMMARY AND CHECK THE RESULTS
+# 13. PRINT FINAL SUMMARY
 # ============================================================
 
-# Count how many approved transactions existed originally.
 n_approved = len(approved_ids)
 
-# Display the final row counts in each source system.
-print("gateway rows:   ", len(gateway), "(expected 20000)")
-
-# Ledger calculation:
-# Start with 19,019 approved records.
-# Remove 120 missing records.
-# Add 120 duplicate records.
-# Add 120 ghost records for declined payments.
-# Expected: 19,019 + 120 = 19,139.
+print("\n========== FINAL SOURCE SYSTEM ROW COUNTS ==========")
 
 print(
-    "ledger rows:    ",
+    "Gateway rows:   ",
+    len(gateway),
+    "(expected 20000)"
+)
+
+# Ledger:
+# Original approved rows
+# - 120 missing postings
+# + 120 duplicate postings
+# + 120 declined transactions incorrectly posted
+
+expected_ledger = n_approved + N_EACH
+
+print(
+    "Ledger rows:    ",
     len(ledger),
     "(expected",
-    n_approved + N_EACH,
+    expected_ledger,
     ")"
 )
 
-# Settlement calculation:
-# Start with 19,019 approved records.
-# Remove 120 missing settlement records.
-# Expected: 18,899.
+# Settlement:
+# Original approved rows - 120 missing settlements.
+
+expected_settlement = n_approved - N_EACH
 
 print(
-    "settlement rows:",
+    "Settlement rows:",
     len(settlement),
     "(expected",
-    n_approved - N_EACH,
+    expected_settlement,
     ")"
 )
 
-# Display how many labels were created for each error type.
-print("\nLabels:\n", labels["break_type"].value_counts())
+print("\n========== BREAK LABEL SUMMARY ==========")
 
-# Display the total number of broken transactions.
+print(labels["break_type"].value_counts())
+
 print(
     "\nTotal broken transactions:",
     len(labels),
     "of",
     len(truth)
 )
+
+print("\nAll modified source files have been created successfully.")

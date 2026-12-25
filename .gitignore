@@ -4,3 +4,13 @@ data/raw/
 node_modules/
 .env
 *.pyc
+# Local virtual environments
+.venv_old/
+
+# Raw backup data
+data/raw_backup/
+
+# Temporary files
+*.log
+.DS_Store
+.ipynb_checkpoints/
